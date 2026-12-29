@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bengkel Skin GTA V</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef1ec;--fg:#17231d;--card:#fff;--line:#c5cfc6;--ac:#1f6b45;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#111a16;--fg:#e4ece6;--card:#1a2620;--line:#33463b;--ac:#74d19c;--on:#08130d}}
+body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+h1{font-size:1.5rem;margin:0 0 4px}
+.btn{display:inline-block;background:var(--ac);color:var(--on);border:0;border-radius:6px;padding:10px 14px;margin:4px 4px 4px 0;font:inherit}
+input[type=file]{display:none}
+.row{background:var(--card);border-bottom:1px solid var(--line);padding:10px;overflow-wrap:anywhere}
+canvas{max-width:100%;max-height:300px;display:block;margin:6px 0;background:repeating-conic-gradient(#888 0 25%,#aaa 0 50%) 0 0/16px 16px}
+#msg{min-height:1.4em;font-weight:600}
+</style></head><body>
+<h1>Bengkel Skin GTA V</h1>
+<p>Buka file .rpf untuk melihat isinya, atau .ytd untuk mengganti tekstur dan wajah.</p>
+<label class="btn">Buka file<input id="f" type="file"></label>
+<p id="msg"></p><div id="out"></div>
+<script>
+const $=i=>document.getElementById(i), say=t=>$('msg').textContent=t;
+const u32=(d,o)=>d.getUint32(o,true), u16=(d,o)=>d.getUint16(o,true);
+const view=async b=>new DataView(await b.arrayBuffer());
+function el(tag,text,cls){const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e}
+function save(data,name){const a=el('a');a.href=URL.createObjectURL(data);a.download=name;a.click()}
+const pipe=async(data,s)=>new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(s)).arrayBuffer());
+
+$('f').onchange=async e=>{
+  const file=e.target.files[0]; if(!file)return;
+  $('out').textContent=''; say('Membaca…');
+  try{await open(file,file.name)}catch(x){say('Gagal: '+x.message)}
+  e.target.value='';
+};
+
+async function open(blob,name){
+  const h=await view(blob.slice(0,16)), magic=u32(h,0);
+  if(magic===0x52504637) return rpf(blob,name,h);
+  if(magic===0x37435352 && /\.ytd$/i.test(name)) return ytd(blob,name);
+  throw Error('Format belum didukung. Header: 0x'+magic.toString(16));
+}
+
+async function rpf(blob,name,h){
+  const n=u32(h,4), len=u32(h,8), enc=u32(h,12);
+  if(enc!==0 && enc!==0x4E45504F) throw Error('RPF ini terenkripsi. Buka arsip mod yang berformat OPEN.');
+  const d=await view(blob.slice(16,16+n*16+len));
+  const nameAt=o=>{let s='',i=n*16+o,c;while(i<d.byteLength&&(c=d.getUint8(i++)))s+=String.fromCharCode(c);return s};
+  const list=[];
+  (function walk(i,path){
+    const o=i*16;
+    if(u32(d,o+4)===0x7FFFFF00){
+      const first=u32(d,o+8), count=u32(d,o+12);
+      for(let k=first;k<first+count;k++){
+        const p=k*16, dir=u32(d,p+4)===0x7FFFFF00;
+        walk(k,path+nameAt(dir?u32(d,p):u16(d,p))+(dir?'/':''));
+      }
+      return;
+    }
+    const size=u16(d,o+2)|(d.getUint8(o+4)<<16);
+    const off=(d.getUint8(o+5)|(d.getUint8(o+6)<<8)|(d.getUint8(o+7)<<16));
+    const res=!!(off&0x800000);
+    list.push({path,size,off:(off&0x7FFFFF)*512,res,raw:u32(d,o+8),enc:u32(d,o+12)});
+  })(0,'');
+  $('out').textContent='';
+  say(name+': '+list.length+' file. Ketuk .ytd atau .rpf untuk membuka, file lain untuk menyimpan.');
+  for(const f of list){
+    const b=el('div',f.path,'row'); $('out').append(b);
+    b.onclick=async()=>{try{
+      if(f.size===0xFFFFFF) throw Error('File terlalu besar untuk versi ini.');
+      if(!f.res&&f.enc) throw Error('File ini terenkripsi.');
+      let part=blob.slice(f.off,f.off+(f.size||f.raw));
+      if(!f.res&&f.size) part=new Blob([await pipe(part,new DecompressionStream('deflate-raw'))]);
+      const short=f.path.split('/').pop();
+      if(/\.(ytd|rpf)$/i.test(short)) await open(part,short); else save(part,short);
+    }catch(x){say('Gagal: '+x.message)}};
+  }
+}
+
+const sizeOf=f=>{
+  const p=(s,m,t)=>((f>>>s)&m)<<t;
+  return (0x200<<(f&15))*(p(27,1,0)+p(26,1,1)+p(25,1,2)+p(24,1,3)+p(17,127,4)+p(11,63,5)+p(7,15,6)+p(5,3,7)+p(4,1,8));
+};
+const FMT={0x31545844:'DXT1',0x35545844:'DXT5',21:'BGRA',32:'RGBA'};
+
+const rgb=c=>[(c>>11)*255/31,((c>>5)&63)*255/63,(c&31)*255/31];
+const to565=p=>(Math.round(p[0]*31/255)<<11)|(Math.round(p[1]*63/255)<<5)|Math.round(p[2]*31/255);
+function palette(c0,c1,four){
+  const a=rgb(c0),b=rgb(c1),mix=(x,y)=>a.map((v,i)=>(v*x+b[i]*y)/(x+y));
+  return four||c0>c1?[[...a,255],[...b,255],[...mix(2,1),255],[...mix(1,2),255]]
+                    :[[...a,255],[...b,255],[...mix(1,1),255],[0,0,0,0]];
+}
+const alphas=(a,b)=>{const r=[a,b];if(a>b)for(let i=1;i<7;i++)r.push(((7-i)*a+i*b)/7);else{for(let i=1;i<5;i++)r.push(((5-i)*a+i*b)/5);r.push(0,255)}return r};
+
+function decode(src,w,h,fmt){
+  const out=new Uint8ClampedArray(w*h*4);
+  if(fmt==='BGRA'||fmt==='RGBA'){
+    out.set(src.subarray(0,w*h*4));
+    if(fmt==='BGRA')for(let i=0;i<out.length;i+=4){const t=out[i];out[i]=out[i+2];out[i+2]=t}
+    return out;
+  }
+  const d=new DataView(src.buffer,src.byteOffset,src.byteLength), five=fmt==='DXT5';
+  let o=0;
+  for(let y=0;y<h;y+=4)for(let x=0;x<w;x+=4){
+    let al,bits=0n;
+    if(five){al=alphas(src[o],src[o+1]);for(let i=7;i>1;i--)bits=(bits<<8n)|BigInt(src[o+i]);o+=8}
+    const pal=palette(u16(d,o),u16(d,o+2),five), idx=u32(d,o+4);o+=8;
+    for(let i=0;i<16;i++){
+      const px=x+(i&3),py=y+(i>>2); if(px>=w||py>=h)continue;
+      const c=pal[(idx>>>(i*2))&3];
+      out.set([c[0],c[1],c[2],five?al[Number((bits>>BigInt(i*3))&7n)]:c[3]],(py*w+px)*4);
+    }
+  }
+  return out;
+}
+
+function encode(px,w,h,fmt){
+  if(fmt==='BGRA'||fmt==='RGBA'){
+    const r=new Uint8Array(px);
+    if(fmt==='BGRA')for(let i=0;i<r.length;i+=4){const t=r[i];r[i]=r[i+2];r[i+2]=t}
+    return r;
+  }
+  const five=fmt==='DXT5', bs=five?16:8;
+  const out=new Uint8Array(Math.ceil(w/4)*Math.ceil(h/4)*bs), d=new DataView(out.buffer);
+  const near=(list,f)=>list.reduce((best,v,i)=>f(v)<f(list[best])?i:best,0);
+  let o=0;
+  for(let y=0;y<h;y+=4)for(let x=0;x<w;x+=4){
+    const t=[];
+    for(let i=0;i<16;i++){const q=(Math.min(y+(i>>2),h-1)*w+Math.min(x+(i&3),w-1))*4;t.push(px.subarray(q,q+4))}
+    if(five){
+      const a=t.map(p=>p[3]), hi=Math.max(...a), lo=Math.min(...a), al=alphas(hi,lo);
+      let bits=0n;
+      a.forEach((v,i)=>bits|=BigInt(near(al,z=>Math.abs(z-v)))<<BigInt(i*3));
+      out[o]=hi;out[o+1]=lo;
+      for(let i=0;i<6;i++)out[o+2+i]=Number((bits>>BigInt(i*8))&255n);
+      o+=8;
+    }
+    const lum=p=>p[0]*2+p[1]*4+p[2];
+    const s=[...t].sort((a,b)=>lum(a)-lum(b));
+    let c0=to565(s[15]),c1=to565(s[0]); if(c0<c1)[c0,c1]=[c1,c0];
+    const pal=palette(c0,c1,true); let idx=0;
+    if(c0!==c1)t.forEach((p,i)=>idx|=near(pal,c=>(c[0]-p[0])**2+(c[1]-p[1])**2+(c[2]-p[2])**2)<<(i*2));
+    d.setUint16(o,c0,true);d.setUint16(o+2,c1,true);d.setUint32(o+4,idx>>>0,true);o+=8;
+  }
+  return out;
+}
+
+async function ytd(blob,name){
+  const head=new Uint8Array(await blob.slice(0,16).arrayBuffer()), h=new DataView(head.buffer);
+  if(u32(h,4)!==13) throw Error('Versi YTD '+u32(h,4)+' belum didukung.');
+  const data=await pipe(blob.slice(16),new DecompressionStream('deflate-raw'));
+  const d=new DataView(data.buffer), sys=sizeOf(u32(h,8));
+  const at=o=>{const p=u32(d,o);return (p>>>28)===6?sys+(p&0x0FFFFFFF):p&0x0FFFFFFF};
+  const list=at(0x30), count=u16(d,0x38);
+  $('out').textContent=''; say(name+': '+count+' tekstur');
+  const exp=el('button','Simpan YTD baru','btn');
+  exp.onclick=async()=>{save(new Blob([head,await pipe(data,new CompressionStream('deflate-raw'))]),name);say('YTD baru disimpan di folder Download.')};
+  $('out').append(exp);
+  for(let i=0;i<count;i++){
+    const t=at(list+i*8), w=u16(d,t+0x50), ht=u16(d,t+0x52), fmt=FMT[u32(d,t+0x58)], levels=d.getUint8(t+0x5D), ptr=at(t+0x70);
+    let title='',p=at(t+0x28),c; while((c=data[p++]))title+=String.fromCharCode(c);
+    const box=el('div','','row'); box.append(el('div',title+' ('+w+'×'+ht+', '+(fmt||'format belum didukung')+')'));
+    $('out').append(box); if(!fmt)continue;
+    const cv=el('canvas'); cv.width=w;cv.height=ht; const g=cv.getContext('2d');
+    g.putImageData(new ImageData(decode(data.subarray(ptr),w,ht,fmt),w,ht),0,0);
+    const png=el('button','Simpan PNG','btn'); png.onclick=()=>cv.toBlob(b=>save(b,title+'.png'));
+    const lab=el('label','Ganti gambar','btn'), inp=el('input'); inp.type='file';inp.accept='image/*';lab.append(inp);
+    inp.onchange=async()=>{try{
+      const img=await createImageBitmap(inp.files[0]);
+      let off=ptr,mw=w,mh=ht;
+      for(let m=0;m<levels;m++){
+        const s=new OffscreenCanvas(mw,mh).getContext('2d');
+        s.drawImage(img,0,0,mw,mh);
+        const bytes=encode(s.getImageData(0,0,mw,mh).data,mw,mh,fmt);
+        if(off+bytes.length>data.length)break;
+        data.set(bytes,off);off+=bytes.length;
+        if(mw<=4||mh<=4)break; mw>>=1;mh>>=1;
+      }
+      g.putImageData(new ImageData(decode(data.subarray(ptr),w,ht,fmt),w,ht),0,0);
+      say(title+' diganti. Tekan "Simpan YTD baru".');
+    }catch(x){say('Gagal: '+x.message)}};
+    box.append(cv,png,lab);
+  }
+}
+</script></body></html>
